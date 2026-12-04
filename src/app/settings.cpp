@@ -134,6 +134,9 @@ bool SettingsStore::Load(AppSettings* settings) {
       settings->autostart = (value == L"1" || value == L"true");
     } else if (key == L"tray") {
       settings->tray = (value == L"1" || value == L"true");
+    } else if (key == L"showAnim") {
+      settings->showAnim =
+          !(value == L"0" || value == L"false" || value == L"off" || value == L"no");
     } else if (key == L"indexSizeMB") {
       const int megabytes = _wtoi(value.c_str());
       if (megabytes >= 64 && megabytes <= 262144) settings->indexSizeMB = megabytes;
@@ -199,6 +202,7 @@ bool SettingsStore::Save(const AppSettings& settings, std::wstring* savedPath) {
   text += L"hotkey=" + settings.hotkey + L"\n";
   text += std::wstring(L"autostart=") + (settings.autostart ? L"1" : L"0") + L"\n";
   text += std::wstring(L"tray=") + (settings.tray ? L"1" : L"0") + L"\n";
+  text += std::wstring(L"showAnim=") + (settings.showAnim ? L"1" : L"0") + L"\n";
   text += L"indexSizeMB=" + std::to_wstring(settings.indexSizeMB) + L"\n";
   if (!settings.indexDir.empty()) text += L"indexDir=" + settings.indexDir + L"\n";
   for (const std::wstring& dir : settings.indexDirHistory) {

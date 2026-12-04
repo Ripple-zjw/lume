@@ -33,6 +33,7 @@ struct AppOptions {
   // 测试钩子：模拟一次托盘左键（两条 v4 通知），验证「只打开、不闪烁」。
   bool trayClickTest = false;
   bool noHotkey = false;
+  bool noAnim = false;  // --no-anim：本次运行关掉唤出动画（回归截图 / 首帧性能测量）
   bool glass = false;
   bool openSettings = false;
   // 测试钩子：打开设置窗后按逗号分隔的控件 id 逐个投 WM_COMMAND（验证勾选框/应用按钮）。

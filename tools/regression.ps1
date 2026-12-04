@@ -153,6 +153,49 @@ foreach ($path in @($logInfo, $logDebug, $logError)) {
 }
 if ($logFailures -gt 0 -and $code -eq 0) { $code = 2 }
 
+# 唤出动画：300ms 从中心一个点平滑放大、--no-anim 的瞬时路径、出帧数（防跳帧退化），
+# 以及合成鼠标的命中（注入会等长大到位再投，和真人点击同一时机）。
+Write-Host ''
+Write-Host 'Show animation:' -ForegroundColor Cyan
+$animOnLog = Join-Path $env:TEMP 'lume-anim-on.log'
+$animOffLog = Join-Path $env:TEMP 'lume-anim-off.log'
+foreach ($path in @($animOnLog, $animOffLog)) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
+cmd /c "`"$exe`" --show --query=code --hover-row=3 --ms=700 --debug --log=`"$animOnLog`" > NUL 2>&1"
+cmd /c "`"$exe`" --show --query=code --hover-row=3 --ms=700 --no-anim --debug --log=`"$animOffLog`" > NUL 2>&1"
+$animOnLines = @(Get-Content -LiteralPath $animOnLog -Encoding UTF8 -ErrorAction SilentlyContinue)
+$animOffLines = @(Get-Content -LiteralPath $animOffLog -Encoding UTF8 -ErrorAction SilentlyContinue)
+$animFailures = 0
+# 出帧数：300ms 实测 ~19 帧（≈64fps）。低于 12 帧（<40fps）就是明显跳帧，拦退化。
+$settledLine = @($animOnLines -match '唤出动画: 到位') | Select-Object -First 1
+$animFrames = 0
+if ($settledLine -and $settledLine -match '\((\d+) 帧') { $animFrames = [int]$Matches[1] }
+$animChecks = @(
+    @{ Label = 'anim_start'; Ok = [bool]($animOnLines -match '唤出动画: 开始 300ms，缩放 0.02') },
+    @{ Label = 'anim_settled'; Ok = [bool]($animOnLines -match '唤出动画: 到位') },
+    # ShowWindow 前必须已经出过「起始帧」，否则 DWM 会先把交换链里上一帧整幅面板合成出来（闪一下）。
+    @{ Label = 'anim_first_frame'; Ok = [bool]($animOnLines -match '唤出起始帧: scale=0\.020 alpha=0\.00') },
+    @{ Label = 'anim_frames'; Ok = ($animFrames -ge 12) },
+    @{ Label = 'anim_hit_after_growth'; Ok = [bool]($animOnLines -match '悬停: 行 3 ') },
+    @{ Label = 'anim_off_instant'; Ok = ([bool]($animOffLines -match '唤出动画: 关闭') -and -not [bool]($animOffLines -match '唤出动画: 开始')) },
+    @{ Label = 'anim_off_hit'; Ok = [bool]($animOffLines -match '悬停: 行 3 ') },
+    @{ Label = 'anim_off_first_frame'; Ok = [bool]($animOffLines -match '唤出起始帧: scale=1\.000 alpha=1\.00') }
+)
+foreach ($check in $animChecks) {
+    if ($check.Ok) {
+        Write-Host ("{0}=PASS" -f $check.Label) -ForegroundColor Green
+    } else {
+        Write-Host ("{0}=FAIL" -f $check.Label) -ForegroundColor Red
+        $animFailures++
+    }
+}
+Write-Host ("anim_frames_measured={0}" -f $animFrames)
+foreach ($path in @($animOnLog, $animOffLog)) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+}
+if ($animFailures -gt 0 -and $code -eq 0) { $code = 2 }
+
 # Windows 设置页目录：协议可用性、条目数量，以及「搜索能命中设置页」。
 Write-Host ''
 Write-Host 'Settings pages:' -ForegroundColor Cyan

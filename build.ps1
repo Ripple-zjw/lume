@@ -186,6 +186,7 @@ if ($Config -eq 'Test') {
   $testSources = @(Get-Sources (Join-Path $Root 'tests')) +
                  @(Get-Sources (Join-Path $Root 'src\core'))
   foreach ($relative in @(
+      'src\app\settings.cpp',
       'src\search\scorer.cpp',
       'src\search\filter.cpp',
       'src\search\file_score.cpp',

@@ -57,7 +57,14 @@ constexpr UINT kCaretBlinkMs = 530;
 constexpr uint64_t kTrayClickDebounceMs = 400;
 // 托盘点开的这一下，shell 收尾时会把前台抢回 taskbar；这段时间内由 shell 触发的失活不作数。
 constexpr uint64_t kTrayDeactivateGraceMs = 600;
-constexpr double kShowAnimMs = 90.0;
+// 唤出：面板从中心的一个点平滑放大到位。alpha 只在前 25%（≈75ms）用来软化「点」的出现，
+// 之后全程不透明，让放大本身成为看得见的主体。
+constexpr double kShowAnimMs = 300.0;
+constexpr float kShowScaleFrom = 0.02f;
+constexpr double kShowFadeFraction = 0.25;
+// 动画帧间隔。实测 WM_TIMER 约 15ms 一帧（≈64fps），已经够用：
+// 试过 timeBeginPeriod(1) 抬分辨率，帧数没有变化（瓶颈在出帧不在定时器），所以不引入 winmm。
+constexpr UINT kAnimFrameMs = 8;
 constexpr double kSelectionAnimMs = 120.0;
 constexpr double kContentAnimMs = 80.0;
 
@@ -95,6 +102,14 @@ float EaseOut(double t) {
   const float clamped = static_cast<float>(t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t));
   const float inverse = 1.0f - clamped;
   return 1.0f - inverse * inverse;
+}
+
+// 唤出缩放用三次缓入缓出（smoothstep）：从一个点起步时先慢后快再慢，
+// 全程都在「长」，不像缓出那样一上来就冲到一半、看着像闪。
+// 选中迁移与结果淡入继续用二次 EaseOut，手感不变。
+float EaseInOutCubic(double t) {
+  const float clamped = static_cast<float>(t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t));
+  return clamped * clamped * (3.0f - 2.0f * clamped);
 }
 
 }  // namespace
@@ -197,7 +212,7 @@ bool LauncherWindow::Create(HINSTANCE instance, Renderer* renderer, Scene* scene
 void LauncherWindow::Shutdown() {
   if (hwnd_) {
     KillTimer(hwnd_, kTimerCaret);
-    KillTimer(hwnd_, kTimerAnim);
+    StopAnimTimer();
     KillTimer(hwnd_, kTimerFileRefresh);
     KillTimer(hwnd_, kTimerIcons);
     KillTimer(hwnd_, kTimerTrayRetry);
@@ -786,6 +801,7 @@ void LauncherWindow::UpdateSceneState() {
   sceneState_.selectionRow = selectionRow_;
   sceneState_.contentAlpha = contentAlpha_;
   sceneState_.globalAlpha = showAlpha_;
+  sceneState_.showScale = showScale_;
   sceneState_.glass = glass_;
 }
 
@@ -796,12 +812,10 @@ void LauncherWindow::UpdateImeWindow() {
   RECT windowRect{};
   GetWindowRect(hwnd_, &windowRect);
   const float scale = static_cast<float>(dpi_) / 96.0f;
-  const float caretDip = scene_->CaretX(sceneState_);
+  const POINT caret = PanelDipToClient(scene_->CaretX(sceneState_), 20.0f);
   POINT point{};
-  point.x = windowRect.left +
-            static_cast<LONG>(std::lround((theme_.shadowMargin + caretDip) * scale));
-  point.y = windowRect.top +
-            static_cast<LONG>(std::lround((theme_.shadowMargin + 20.0f) * scale));
+  point.x = windowRect.left + caret.x;
+  point.y = windowRect.top + caret.y;
   COMPOSITIONFORM form{};
   form.dwStyle = CFS_POINT;
   form.ptCurrentPos = point;
@@ -835,10 +849,7 @@ void LauncherWindow::MoveSelection(int delta) {
   selectionAnimating_ = true;
   LogDebug(L"选中: [%d] %ls", selected_, rows_[static_cast<size_t>(selected_)].title.c_str());
   UpdateSceneState();
-  if (!animating_) {
-    animating_ = true;
-    SetTimer(hwnd_, kTimerAnim, 8, nullptr);
-  }
+  EnsureAnimTimer();
 }
 
 void LauncherWindow::ScrollBy(int delta) {
@@ -851,33 +862,64 @@ void LauncherWindow::ScrollBy(int delta) {
   InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void LauncherWindow::EnsureAnimTimer() {
+  if (animating_ || !hwnd_) return;
+  animating_ = true;
+  SetTimer(hwnd_, kTimerAnim, kAnimFrameMs, nullptr);
+}
+
+void LauncherWindow::StopAnimTimer() {
+  if (hwnd_) KillTimer(hwnd_, kTimerAnim);
+  animating_ = false;
+}
+
+void LauncherWindow::ResetShowAnimationState() {
+  showAlpha_ = settings_.showAnim ? 0.0f : 1.0f;
+  showScale_ = settings_.showAnim ? kShowScaleFrom : 1.0f;
+  showAnimating_ = false;
+}
+
 void LauncherWindow::StartShowAnimation() {
+  ResetShowAnimationState();
+  if (!settings_.showAnim) {
+    // 关掉动画（设置里的开关 / --no-anim）：直接到位，连定时器都不启。
+    LogDebug(L"唤出动画: 关闭，直接到位");
+    return;
+  }
   QueryPerformanceCounter(&showStart_);
   showAnimating_ = true;
-  showAlpha_ = 0.0f;
-  if (!animating_) {
-    animating_ = true;
-    SetTimer(hwnd_, kTimerAnim, 8, nullptr);
-  }
+  showFrames_ = 0;
+  LogDebug(L"唤出动画: 开始 %.0fms，缩放 %.2f -> 1.00", kShowAnimMs, kShowScaleFrom);
+  EnsureAnimTimer();
 }
 
 void LauncherWindow::StartContentFade() {
   QueryPerformanceCounter(&contentStart_);
   contentAlpha_ = 0.0f;
   contentAnimating_ = true;
-  if (!animating_) {
-    animating_ = true;
-    SetTimer(hwnd_, kTimerAnim, 8, nullptr);
-  }
+  EnsureAnimTimer();
 }
 
 void LauncherWindow::TickAnimation() {
   if (showAnimating_) {
     const double t = Progress(showStart_, kShowAnimMs);
-    showAlpha_ = EaseOut(t);
+    ++showFrames_;
+    showAlpha_ = EaseOut(t / kShowFadeFraction);  // EaseOut 自带 clamp
+    showScale_ = kShowScaleFrom + (1.0f - kShowScaleFrom) * EaseInOutCubic(t);
     if (t >= 1.0) {
       showAlpha_ = 1.0f;
+      showScale_ = 1.0f;
       showAnimating_ = false;
+      LogDebug(L"唤出动画: 到位 (%d 帧 / %.0fms)", showFrames_, ElapsedMs(showStart_));
+      // 长大到位后才投合成鼠标：动画期间面板还在缩放，投进去会命中错误的行。
+      if (pendingInjectRow_ >= 0) {
+        const int row = pendingInjectRow_;
+        const bool click = pendingInjectClick_;
+        pendingInjectRow_ = -1;
+        pendingInjectClick_ = false;
+        UpdateSceneState();
+        InjectMouseRow(row, click);
+      }
     }
   }
   if (selectionAnimating_) {
@@ -899,8 +941,7 @@ void LauncherWindow::TickAnimation() {
   UpdateSceneState();
   if (hwnd_) InvalidateRect(hwnd_, nullptr, FALSE);
   if (!showAnimating_ && !selectionAnimating_ && !contentAnimating_) {
-    animating_ = false;
-    if (hwnd_) KillTimer(hwnd_, kTimerAnim);
+    StopAnimTimer();
   }
 }
 
@@ -975,6 +1016,14 @@ void LauncherWindow::ShowAndFocus() {
   const double positionMs = ElapsedMs(positionStart);
   QueryPerformanceCounter(&showRequestedAt_);
   measureFirstFrame_ = true;
+  // 必须先把动画起始帧（中心一个点 / 全透明）画进交换链，再 ShowWindow。
+  // 交换链里留着的是上一帧**整幅面板**（启动时的隐藏预热，或上次 Hide 前的最后一帧），
+  // 直接 ShowWindow 会让 DWM 先把那幅整幅面板合成出来，十几毫秒后才换成起始帧——
+  // 用户看到的就是「先整个跳出来闪一下，然后才开始动画」。
+  ResetShowAnimationState();
+  UpdateSceneState();
+  RenderNow();
+  LogDebug(L"唤出起始帧: scale=%.3f alpha=%.2f（ShowWindow 前已出帧）", showScale_, showAlpha_);
   ShowWindow(hwnd_, SW_SHOW);
   const double showMs = ElapsedMs(showRequestedAt_);
   bool foregroundOk = SetForegroundWindow(hwnd_) != FALSE;
@@ -1011,20 +1060,39 @@ void LauncherWindow::Hide() {
   pressedRow_ = -1;
   mouseTracking_ = false;
   KillTimer(hwnd_, kTimerCaret);
-  KillTimer(hwnd_, kTimerAnim);
+  StopAnimTimer();
   KillTimer(hwnd_, kTimerIcons);
-  animating_ = false;
   showAnimating_ = false;
   selectionAnimating_ = false;
   contentAnimating_ = false;
+  pendingInjectRow_ = -1;
+  pendingInjectClick_ = false;
   showAlpha_ = 1.0f;
+  showScale_ = 1.0f;
   ResetQuery();
+}
+
+POINT LauncherWindow::PanelDipToClient(float xDip, float yDip) const {
+  const float scale = static_cast<float>(dpi_) / 96.0f;
+  const float drawScale = scale * showScale_;
+  // 与 Scene::Draw 同一套几何：缩放以画布中心为原点，中心以外按 showScale_ 收缩。
+  const float offsetX = static_cast<float>(widthPx_) * 0.5f * (1.0f - showScale_);
+  const float offsetY = static_cast<float>(heightPx_) * 0.5f * (1.0f - showScale_);
+  POINT point{};
+  point.x = static_cast<LONG>(
+      std::lround((theme_.shadowMargin + xDip) * drawScale + offsetX));
+  point.y = static_cast<LONG>(
+      std::lround((theme_.shadowMargin + yDip) * drawScale + offsetY));
+  return point;
 }
 
 void LauncherWindow::ToPanelDip(int clientX, int clientY, float* xDip, float* yDip) const {
   const float scale = static_cast<float>(dpi_) / 96.0f;
-  if (xDip) *xDip = static_cast<float>(clientX) / scale - theme_.shadowMargin;
-  if (yDip) *yDip = static_cast<float>(clientY) / scale - theme_.shadowMargin;
+  const float drawScale = scale * showScale_;
+  const float offsetX = static_cast<float>(widthPx_) * 0.5f * (1.0f - showScale_);
+  const float offsetY = static_cast<float>(heightPx_) * 0.5f * (1.0f - showScale_);
+  if (xDip) *xDip = (static_cast<float>(clientX) - offsetX) / drawScale - theme_.shadowMargin;
+  if (yDip) *yDip = (static_cast<float>(clientY) - offsetY) / drawScale - theme_.shadowMargin;
 }
 
 int LauncherWindow::ChipAtPoint(int clientX, int clientY) {
@@ -1050,15 +1118,21 @@ bool LauncherWindow::RowIsActionable(int index) const {
 
 void LauncherWindow::InjectMouseRow(int row, bool click) {
   if (!hwnd_ || row < 0) return;
-  const float scale = static_cast<float>(dpi_) / 96.0f;
+  // 合成消息紧跟在 ShowAndFocus 之后投递，此时面板还是中心的一个点：
+  // 存下来等长大到位再投，否则会按缩放中的几何算坐标、命中错误的行。
+  if (showAnimating_) {
+    pendingInjectRow_ = row;
+    pendingInjectClick_ = click;
+    return;
+  }
   const float listTop = theme_.listTop + (sceneState_.chips.empty() ? 0.0f : theme_.filterRow);
   const float xDip = theme_.panelWidth * 0.5f;
   const float yDip =
       listTop + static_cast<float>(row) * (theme_.rowHeight + theme_.rowGap) + theme_.rowHeight * 0.5f;
-  const int xPx =
-      static_cast<int>(std::lround((theme_.shadowMargin + xDip) * scale));
-  const int yPx =
-      static_cast<int>(std::lround((theme_.shadowMargin + yDip) * scale));
+  // 与真人点击同一条换算：面板相对 DIP → 客户端像素（含唤出缩放）。
+  const POINT target = PanelDipToClient(xDip, yDip);
+  const int xPx = static_cast<int>(target.x);
+  const int yPx = static_cast<int>(target.y);
   const LPARAM point = MAKELPARAM(xPx, yPx);
   LogDebug(L"注入鼠标: 行 %d -> 客户端 (%d, %d)%ls", row + 1, xPx, yPx, click ? L" + 单击" : L"");
   PostMessageW(hwnd_, WM_MOUSEMOVE, 0, point);

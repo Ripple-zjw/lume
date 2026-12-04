@@ -109,8 +109,10 @@ class LauncherWindow {
   // 打开日志文件（文件还不存在或没有关联程序时退回打开所在目录）。
   bool OpenLogFile();
   void HandleTrayCommand(UINT command);
-  // 客户端像素坐标 → 面板相对 DIP（扣掉阴影边距与 DPI 缩放）。
+  // 客户端像素坐标 → 面板相对 DIP（扣掉阴影边距与 DPI 缩放，并抵消唤出动画的缩放）。
   void ToPanelDip(int clientX, int clientY, float* xDip, float* yDip) const;
+  // ToPanelDip 的正向对偶：面板相对 DIP → 客户端像素（IME 定位与合成鼠标共用）。
+  POINT PanelDipToClient(float xDip, float yDip) const;
   // 鼠标下命中的筛选芯片 / 结果行序号（-1 = 没有）。
   int ChipAtPoint(int clientX, int clientY);
   int RowAtPoint(int clientX, int clientY);
@@ -126,7 +128,13 @@ class LauncherWindow {
   void StartSelectionAnimation();
   void StartContentFade();
   void StartShowAnimation();
+  // 唤出动画的起始态（中心一个点 + 全透明；关掉动画时直接到位）。
+  // ShowWindow 之前也要用它出帧，所以与启动时钟的 StartShowAnimation 分开。
+  void ResetShowAnimationState();
   void TickAnimation();
+  // 动画帧定时器的统一启停（原来三处重复的 if (!animating_) SetTimer 合成一处）。
+  void EnsureAnimTimer();
+  void StopAnimTimer();
 
   HWND hwnd_ = nullptr;
   HINSTANCE instance_ = nullptr;
@@ -175,6 +183,7 @@ class LauncherWindow {
   float selectionRow_ = 0.0f;
   float contentAlpha_ = 1.0f;
   float showAlpha_ = 1.0f;
+  float showScale_ = 1.0f;
   bool caretVisible_ = true;
   int trayRetries_ = 0;
   bool glass_ = false;
@@ -184,10 +193,14 @@ class LauncherWindow {
   UINT heightPx_ = 0;
 
   bool animating_ = false;
+  // 唤出动画期间收到的合成鼠标注入：等长大到位再投，否则坐标会落在还在放大的面板上。
+  int pendingInjectRow_ = -1;
+  bool pendingInjectClick_ = false;
   bool showAnimating_ = false;
   bool selectionAnimating_ = false;
   bool contentAnimating_ = false;
   LARGE_INTEGER showStart_{};
+  int showFrames_ = 0;  // 唤出动画实际出了多少帧（诊断跳帧用）
   LARGE_INTEGER selectionStart_{};
   LARGE_INTEGER contentStart_{};
   float selectionFrom_ = 0.0f;

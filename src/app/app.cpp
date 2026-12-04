@@ -212,6 +212,7 @@ int RunLauncher(const AppOptions& options) {
   if (options.accentSpecified) settings.accent = options.accent;
   if (!options.hotkeyOverride.empty()) settings.hotkey = options.hotkeyOverride;
   if (options.indexSizeMB > 0) settings.indexSizeMB = static_cast<int>(options.indexSizeMB);
+  if (options.noAnim) settings.showAnim = false;
   if (!options.indexDir.empty()) settings.indexDir = options.indexDir;
   if (options.fileSearchSpecified) {
     settings.fileSearch = (options.fileSearch == L"everything") ? L"everything" : L"local";

@@ -120,6 +120,7 @@ class SettingsWindow {
   HWND accentButton_ = nullptr;
   HWND hotkeyCapture_ = nullptr;
   HWND autostartCheck_ = nullptr;
+  HWND showAnimCheck_ = nullptr;  // 「唤出动画」勾选：中心放大淡入 <-> 瞬时显示
   HWND logLevelCheck_ = nullptr;  // 「详细日志」勾选：info <-> debug
   HWND openLogButton_ = nullptr;  // 打开 Lume.log
 

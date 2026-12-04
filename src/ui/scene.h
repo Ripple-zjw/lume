@@ -34,6 +34,7 @@ struct SceneState {
   float selectionRow = 0.0f;   // 动画中的选中行（可为小数）
   float contentAlpha = 1.0f;   // 结果区淡入
   float globalAlpha = 1.0f;    // 整窗淡入（唤出动画）
+  float showScale = 1.0f;      // 整窗缩放（唤出动画，以画布中心为原点；1.0 = 到位）
   bool glass = false;
 };
 

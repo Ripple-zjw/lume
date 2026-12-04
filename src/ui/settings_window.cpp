@@ -70,6 +70,7 @@ enum ControlId {
   kIdFilterHint = 147,
   kIdLogLevel = 148,
   kIdOpenLog = 149,
+  kIdShowAnim = 150,
 };
 
 constexpr UINT kCaptureComboMessage = WM_APP + 20;
@@ -440,12 +441,18 @@ void SettingsWindow::CreateControls() {
       reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdLogLevel)), nullptr, nullptr));
   applyFont(logLevelCheck_);
   openLogButton_ = addGeneral(button(L"打开日志", kIdOpenLog, 330, 216, 110, 26));
+  // 唤出动画开关：勾上 = 面板从中心放大淡入（220ms），不勾 = 瞬时显示。
+  showAnimCheck_ = addGeneral(CreateWindowExW(
+      0, L"BUTTON", L"唤出动画（中心放大淡入）", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+      Scale(20), Scale(248), Scale(300), Scale(26), hwnd_,
+      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdShowAnim)), nullptr, nullptr));
+  applyFont(showAnimCheck_);
   addGeneral(CreateWindowExW(
       0, L"STATIC",
       L"设置保存后立即生效；搜索热键在任何窗口下都可用。\n"
       L"索引大小上限、快照目录、清除 / 重建索引都在「索引」页；版本与数据目录在「关于」页。\n"
       L"日志写在程序同目录的 Lume.log（超过 2MB 自动轮转为 Lume.log.1）。",
-      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, Scale(20), Scale(250), Scale(500),
+      WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, Scale(20), Scale(282), Scale(500),
       Scale(66), hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdGeneralHint)), nullptr,
       nullptr));
 
@@ -603,6 +610,7 @@ void SettingsWindow::Populate() {
   // 该控件是 BS_OWNERDRAW：BM_SETCHECK/BM_GETCHECK 对它无效，勾选状态直接取自设置。
   InvalidateRect(autostartCheck_, nullptr, FALSE);
   InvalidateRect(logLevelCheck_, nullptr, FALSE);
+  InvalidateRect(showAnimCheck_, nullptr, FALSE);
 
   SendMessageW(rootsList_, LB_RESETCONTENT, 0, 0);
   for (const std::wstring& root : roots_) {
@@ -1077,8 +1085,8 @@ void SettingsWindow::DrawButton(const DRAWITEMSTRUCT* item) {
   FillRect(dc, &rect, background);
   DeleteObject(background);
 
-  if (id == kIdAutostart || id == kIdLogLevel || id == kIdFilterEnable || id == kIdFilterApps ||
-      id == kIdFilterFolders || id == kIdFilterNoExt) {
+  if (id == kIdAutostart || id == kIdLogLevel || id == kIdShowAnim || id == kIdFilterEnable ||
+      id == kIdFilterApps || id == kIdFilterFolders || id == kIdFilterNoExt) {
     // 自绘勾选框：勾选状态来自设置/工作副本，未勾选时按下也立即用强调色描边，
     // 让点击有明确反馈（BS_OWNERDRAW 控件不会自己切换状态）。
     bool checked = false;
@@ -1086,6 +1094,8 @@ void SettingsWindow::DrawButton(const DRAWITEMSTRUCT* item) {
       checked = settings_.autostart;
     } else if (id == kIdLogLevel) {
       checked = _wcsicmp(settings_.logLevel.c_str(), L"debug") == 0;
+    } else if (id == kIdShowAnim) {
+      checked = settings_.showAnim;
     } else if (id == kIdFilterEnable) {
       checked = filters_.enabled;
     } else if (FilterGroup* group = SelectedFilterGroup()) {
@@ -1297,6 +1307,15 @@ LRESULT SettingsWindow::Handle(UINT message, WPARAM wParam, LPARAM lParam) {
         SetWindowTextW(status_, _wcsicmp(settings_.logLevel.c_str(), L"debug") == 0
                                     ? L"已选详细日志（debug），点「应用」或「保存」生效"
                                     : L"已切回正常日志（info），点「应用」或「保存」生效");
+        return 0;
+      }
+      if (id == kIdShowAnim) {
+        settings_.showAnim = !settings_.showAnim;
+        InvalidateRect(showAnimCheck_, nullptr, FALSE);
+        Log(L"设置窗唤出动画开关: %ls（点「应用」或「保存」生效）", settings_.showAnim ? L"开" : L"关");
+        SetWindowTextW(status_, settings_.showAnim
+                                    ? L"已开启唤出动画（中心放大淡入），点「应用」或「保存」生效"
+                                    : L"已关闭唤出动画（瞬时显示），点「应用」或「保存」生效");
         return 0;
       }
       if (id == kIdOpenLog) {

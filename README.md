@@ -50,7 +50,7 @@ Windows 11 上的高性能启动器（Spotlight / Raycast 风格）：按 `Alt+S
 
 | 页 | 内容 |
 | --- | --- |
-| 常规 | 主题（跟随系统 / 深色 / 浅色）、强调色、全局热键、开机自启、详细日志开关 |
+| 常规 | 主题（跟随系统 / 深色 / 浅色）、强调色、全局热键、开机自启、唤出动画、详细日志开关 |
 | 索引 | 文件搜索来源、索引大小上限（默认 512 MB，64–262144）、索引文件目录、索引状态、文件索引根目录增删、清除/重建索引 |
 | 筛选 | 筛选组开关、组的增删改与恢复默认 |
 | 关于 | 版本、运行环境、当前热键、文件搜索来源与 Everything 状态、四个数据路径、复制版本信息 |
@@ -167,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Recompile -Package
 | `--type=<text>` | 显示后依次注入字符（输入验证） |
 | `--keys=up,down,enter` | 显示后注入按键序列（支持 up/down/left/right/home/end/pgup/pgdn/enter/esc/back/delete） |
 | `--compose=<text>` | 注入 IME 组字串，验证组字渲染 |
-| `--capture-ms=<n>` | 截图延迟（默认 450；用 30 观察淡入帧） |
+| `--capture-ms=<n>` | 截图延迟（默认 450；用 30 观察唤出动画中间态） |
 | `--selected=<n>` | 离屏截图时预选中第 n 行 |
 | `--hover-row=<n>` | 把鼠标悬停投到第 n 行（1 起）：离屏截图会画出悬停高亮 |
 | `--click-row=<n>` | 用合成的鼠标消息单击第 n 行（1 起），验证命中与启动链路 |
@@ -196,6 +196,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Recompile -Package
 | `--settings-probe=id[,id…]` | 测试用：打开设置窗并按控件 id 投 `WM_COMMAND`（如 `148,130` = 详细日志 + 应用） |
 | `--self-check` | 检查热键/托盘/自启/打开文件/设置写入并打印 PASS/FAIL |
 | `--no-hotkey` | 不注册全局热键 |
+| `--no-anim` | 本次运行关掉唤出动画（回归截图 / 首帧性能测量） |
 | `--log=<path>` | 指定日志文件（默认 exe 同目录的 `Lume.log`，该目录不可写时退回 `%LOCALAPPDATA%\Lume\logs`） |
 | `--log-level=error\|warn\|info\|debug` | 日志等级（默认 `info`；`debug` = 开发排查，含每次按键/悬停/Everything 往返） |
 | `--debug` | `--log-level=debug` 的简写；环境变量 `LUME_LOG_LEVEL` 同样生效 |
@@ -306,7 +307,7 @@ docs/images/p6/            P6 排序修复 / Everything / 关于页 / 筛选组 
 - 动态面板高度已实现（1–6 行）；文件内容搜索仍未做。
 - **真实会话回归**：`powershell -ExecutionPolicy Bypass -File tools\regression.ps1` 已跑通（exit=0，含 self-check、100 万条 `--bench-search` 的防退化阈值与日志等级检查）；后续改搜索/托盘/自启链路时重跑即可。人工项（托盘菜单、设置重启生效、注销后自启）仍建议过一遍。
 - **单元测试**：`build.ps1 -Config Test` 会编译并运行 `tests/`（42 个用例、3994 个断言，覆盖评分/gap、多词、筛选编解码、排序合并、设置页目录与关键词、设置默认值）；`.github/workflows/ci.yml` 在 push / PR 上跑同一入口。CI 在云上跑不了托盘/热键这类真实桌面项，那部分仍靠 `regression.ps1` 人工会话。
-- 唤出淡入通过场景整体 alpha 实现（mingw 的 `dcomp.h` 漏声明 `IDCompositionVisual::SetOpacity`，未用 ABI hack）。
+- 唤出淡入通过场景整体 alpha 实现（mingw 的 `dcomp.h` 漏声明 `IDCompositionVisual::SetOpacity`，未用 ABI hack）；唤出缩放走 D2D 世界变换，不用 DComp 的 `SetTransform`（那会拉伸已栅格化的位图，文字会糊）。
 
 ## 实现进展（开发笔记）
 
@@ -336,7 +337,7 @@ docs/images/p6/            P6 排序修复 / Everything / 关于页 / 筛选组 
 - IME 接入：`WM_IME_START/COMPOSITION/ENDCOMPOSITION`、`GCS_COMPSTR`/`GCS_RESULTSTR`/`GCS_CURSORPOS`；组字串带下划线渲染，`ImmSetCompositionWindow(CFS_POINT)` 跟随光标定位候选窗，`ImmSetCompositionFontW` 同步字号。
 - 虚拟化列表：12 条样例、可见 6 行、滚动窗口只绘制可见行；↑↓/PgUp/PgDn/Home/End 选择并自动滚动。
 - 键盘语义：Enter 记录启动（P3 接真实启动）、Shift+Enter/Ctrl+Enter 预留、Esc 取消组字或隐藏。
-- 动效：唤出 90ms 淡入、选中迁移 120ms 缓动、结果刷新 80ms 淡入；QPC 帧计时器按需启停。
+- 动效：唤出 300ms 从中心一点平滑放大（0.02→1.0，smoothstep）、选中迁移 120ms 缓动、结果刷新 80ms 淡入；QPC 帧计时器按需启停。
 - 资源缓存：查询布局按「显示文本 + 组字区间」缓存，行布局按内容签名缓存，光标/组字只在变化时重建。
 - 自动化验证钩子：`--type`（输入）、`--keys`（按键序列）、`--compose`（注入组字）、`--capture-ms`（任意时刻截图）。
 - 3 DPI × 2 主题基线 + 输入/组字/淡入状态截图：`docs/images/p2/`。

@@ -113,7 +113,8 @@ void PrintUsage() {
       "  --clear-index                    Delete snapshots and rebuild at startup\n"
       "  --self-check                     Check hotkey/tray/autostart/file-open and print PASS/FAIL\n"
       "  --file-root=<dir>                Override file index roots (testing)\n"
-      "  --no-hotkey                      Do not register global hotkey\n",
+      "  --no-hotkey                      Do not register global hotkey\n"
+      "  --no-anim                        Disable the show animation for this run\n",
       stdout);
 }
 
@@ -245,6 +246,8 @@ CliOptions Parse(int argc, wchar_t** argv) {
       cli.app.trayClickTest = true;
     } else if (arg == L"--no-hotkey") {
       cli.app.noHotkey = true;
+    } else if (arg == L"--no-anim") {
+      cli.app.noAnim = true;
     } else if (arg == L"--list-apps") {
       cli.listApps = true;
     } else if (arg == L"--list-settings") {

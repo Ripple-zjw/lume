@@ -66,7 +66,7 @@
 | 强调色 | 默认设计蓝 `#6EA8FF`；`--accent=system` 跟随系统个性化色 |
 | 阴影 | 6 层圆角填充，每层半径固定 `corner`（16，与面板一致），扩散量 `≤ shadowMargin - 2`（外面留 2 DIP 纯透明） |
 | 阴影边距 | `shadowMargin = 8 DIP`（窗口 = 面板 + 16 DIP；13.7 之前是 24，中途试过 3） |
-| 动效 | 唤出 90ms alpha 淡入；选中迁移 120ms ease-out；结果刷新 80ms；光标闪烁 530ms |
+| 动效 | 唤出 300ms 从中心一点放大（0.02→1.0，smoothstep）+ 前 75ms 淡入；选中迁移 120ms ease-out；结果刷新 80ms；光标闪烁 530ms |
 
 ## 6. 复现方式
 
@@ -309,6 +309,60 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 3. **效果**：刚用过的条目置顶（近期分量主导）；近期程度接近时由频次分量决定（同一天用 6 次 > 1 次）；40 天前的高频条目衰减到约 2 分沉底。同一夹具新顺序：explorer（115）> cmd（106）> notepad（2）。
 4. **不变**：`Top()` 仍按 score 降序、同分更近优先；空查询的还原规则（应用行/文件行、跳过已删除目标、上限 50 条）与唤出时刷新不变；没有使用记录时首屏仍只有输入框。
 5. **验证**：`tests/usage_test.cpp` 新增 6 例（空记录、新条目胜旧高频的回归、同近期频次决胜、随时间单调衰减、同分更近优先、limit 与得分上界）；夹具写 `build\` 下的临时 APPDATA 目录，用完恢复环境变量。`--capture` 复测呼出截图，顺序与新公式一致。
+
+## 13.12 唤出动画：从中心一点平滑放大（2026-12-04）
+
+1. **取值**：300ms，缩放 `0.02 → 1.0`（0.02 在 125% 下约 18×11 px，视觉上就是一个点），
+   缓动用三次缓入缓出 smoothstep `t²(3-2t)`；alpha 只在前 25%（≈75ms）软化「点」的出现，
+   之后全程不透明，让放大本身成为看得见的主体。窗口位置不动（仍是横向居中、纵向 18%），
+   面板以**自身中心**为原点原地长大；没做「从屏幕正中飞入到位」，那需要每帧 `SetWindowPos`，
+   有抖动和抢焦点风险。
+2. **第一版为什么被判「像闪一下」**：初版取 `0.90 → 1.0` / 220ms / 三次缓出。10% 的尺寸变化
+   在 920px 宽上只有每侧 46px，且 alpha 淡入占了大半程，观感就是「淡入闪一下」而不是「长大」。
+   改成从一点起步 + smoothstep（先慢后快再慢，全程都在长）后才成立。
+   **不是帧率问题**：实测 300ms 出 19 帧（≈64fps）。一度怀疑 `SetTimer(8ms)` 受系统定时器
+   分辨率（15.6ms）限制，加了 `timeBeginPeriod(1)` 对比——20 帧 / 302ms，与不加时持平，
+   瓶颈在出帧不在定时器，故回退该改动，不引入 `winmm`。帧数现在记在
+   `唤出动画: 到位 (N 帧 / T ms)` 里，`regression.ps1` 用 `anim_frames ≥ 12` 拦跳帧退化。
+3. **实现落在 D2D 世界变换，不用 DComp**：`SceneState::showScale` 与 `globalAlpha` 同一条通路，
+   `Scene::Draw` 在原有的 DPI `Scale(scale, scale)` 之上叠 `Scale(s,s) * Translation(cx*(1-k), cy*(1-k))`
+   （D2D 行向量约定 = 先缩放后平移，画布中心不动）。DComp 的 `IDCompositionVisual::SetTransform`
+   拉伸的是交换链**已栅格化的位图**，从一点放大意味着极端的放大倍率、文字会糊成一团；
+   世界变换每帧按有效字号重新栅格化，全程清晰，而且离屏 `--shot` 复用同一套绘制。
+   `showScale == 1` 时精确退化为原式，**基线截图逐像素不变**。
+   （注：当前 mingw 的 `dcomp.h` 其实已声明 `SetTransform`/`SetOpacity`，§13 第 7 条的缺失说法已过时；
+   这里不选它是出于画质，不是头文件限制。）
+4. **窗口尺寸不变**：画布 = 面板 + 2×`shadowMargin`，缩放系数 ≤1 时内容恒在窗口内，不需要改窗口矩形。
+   `Scene::Draw` 的 clamp 下界随之从 0.1 放到 0.001（0 会让矩阵退化）。
+5. **动画期的坐标换算**：新增 `PanelDipToClient()` 作为 `ToPanelDip()` 的正向对偶，两者共用同一套几何
+   （`widthPx_/heightPx_` 即画布像素尺寸）。鼠标命中（`ChipAtPoint`/`RowAtPoint`）走逆变换，
+   IME 候选窗定位走正变换。**合成鼠标注入改为延后**：`RunLauncher` 在 `ShowAndFocus()` 之后立刻投
+   `--hover-row`/`--click-row`，此时面板还是一个点，按当时几何算坐标必然错行；
+   `InjectMouseRow` 存下 `pendingInjectRow_`，等 `TickAnimation` 里长大到位再投——
+   和真人「等面板出来了才点」同一时机。
+6. **开关**：`AppSettings::showAnim`（`settings.conf` 的 `showAnim=1|0`，默认开）+ 设置窗常规页
+   自绘勾选框（`kIdShowAnim=150`，沿用自启开关的 `BS_OWNERDRAW` 做法）+ CLI `--no-anim`（只影响本次运行）。
+   关掉时 `StartShowAnimation()` 直接把 alpha/scale 置 1 并返回，连定时器都不启。
+   三处重复的 `if (!animating_) SetTimer(...)` 合并成 `EnsureAnimTimer()` / `StopAnimTimer()`。
+7. **验证**：单测 49 例 4023 检查 0 失败（新增 `SettingsShowAnimRoundTrips`，用临时 APPDATA 往返，
+   不碰用户真实配置；`build.ps1` 的测试目标随之加入 `src/app/settings.cpp`）。
+   真机 120 DPI 逐帧截图：30ms 中心一个小点 → 90ms 小面板 → 150ms 约半大 → 400ms 到位，同心且文字清晰。
+   注入第 3 行：到位后客户端 `(460, 313)`（= 旧公式），命中第 3 行；`--no-anim` 同值。
+   首帧未退化：`Show 15.1ms`，与 §13 的 13–14ms 基线同量级。
+   `regression.ps1` 新增一组 `anim_*` 检查（起止、帧数、`--no-anim` 瞬时路径、两种模式下的命中）。
+8. **「先整个跳出来闪一下，然后才出现动画」**（第二个反馈，与幅度无关的真 bug）：
+   `ShowAndFocus()` 原来是 `ShowWindow` → `StartShowAnimation` → `UpdateWindow`。
+   合成窗口在 `ShowWindow` 那一刻由 DWM 直接拿**交换链里已有的那一帧**去合成，而那一帧是
+   **整幅面板**——首次唤出时是启动阶段的隐藏预热 `RenderNow()`（`app.cpp`，alpha/scale 都是 1），
+   再次唤出时是上次 `Hide()` 前的最后一帧。十几毫秒后起始帧才画出来，于是「整幅闪一下 → 才开始长大」。
+   **修法**：把起始态的出帧挪到 `ShowWindow` **之前**——`ResetShowAnimationState()`（只设 alpha/scale，
+   不启时钟）→ `UpdateSceneState()` → `RenderNow()` → 再 `ShowWindow`。alpha 起始为 0，
+   所以 ShowWindow 那一刻屏幕上什么都没有，之后才从点长出来。时钟仍在 `ShowWindow` 之后由
+   `StartShowAnimation()` 起，长大从真正可见时开始算。
+   诊断落成常驻日志 `唤出起始帧: scale=… alpha=…（ShowWindow 前已出帧）`，
+   `regression.ps1` 的 `anim_first_frame` / `anim_off_first_frame` 直接盯这一行防回归。
+   实测 `--keys=esc --tray-click` 的「隐藏 → 再唤出」路径同样先出起始帧（两条日志都在 `显示窗口` 之前），
+   `--capture-ms=10` 抓到的最早一帧屏幕上没有任何面板。
 
 ## 15. 系统设置页搜索（2026-11-08）
 

@@ -318,7 +318,17 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
   EnsureRowLayouts(state);
   if (withChips) EnsureChipLayouts(state);
 
-  ctx->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
+  // DPI 缩放之上再叠一层「以画布中心为原点」的唤出缩放。D2D 是行向量约定，
+  // Scale * Translation = 先缩放后平移，平移量正好抵消中心点的位移，所以面板是原地长大。
+  // 走世界变换而不是 DComp 的 SetTransform：后者拉伸的是已栅格化的交换链位图（文字会糊），
+  // 这里每帧按有效字号重新栅格化，放大过程中文字始终清晰。showScale == 1 时退化为纯 DPI 缩放。
+  const float showScale = std::clamp(state.showScale, 0.001f, 1.0f);
+  const float drawScale = scale * showScale;
+  const float centerX = canvasWidth * 0.5f * scale;
+  const float centerY = canvasHeight * 0.5f * scale;
+  ctx->SetTransform(D2D1::Matrix3x2F::Scale(drawScale, drawScale) *
+                    D2D1::Matrix3x2F::Translation(centerX * (1.0f - showScale),
+                                                  centerY * (1.0f - showScale)));
   ctx->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
