@@ -10,7 +10,7 @@ struct UsageRecord {
   std::wstring target;
   uint32_t count = 0;
   uint64_t last = 0;
-  size_t score = 0;  // 与 Bonus 同口径：min(120, count*6) + 近期加成
+  size_t score = 0;  // 与 Bonus 同口径：频次衰减（7 天半衰期）+ 近期衰减（1 天半衰期）
 };
 
 // 使用频次/最近性：用于空查询的最近/常用排序与查询加分。

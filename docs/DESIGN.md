@@ -302,6 +302,14 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 7. **实测**：100 万条合成数据 `report` 10.25 ms / `a` 12.17 ms / `2024` 3.99 ms / `文档` 10.47 ms；800 万条 `report` 76.43 ms、`a` 94.15 ms，吞吐 85–105 M 条/秒；内存仍约 76 B/条。真实夹具上 `steam` 不再带出 `Uninstall Telegram`，`studio visual` 与 `chrome setup` 能正确命中。
 8. **诊断**：`--search-live` / `--search-files` 输出增加 `q=<quality>`，`--search-rows` 仍打印 tier/quality/score；`--filter=all` 现在与 README / 包内说明一致。
 
+## 13.11 空查询推荐改为平滑衰减 frecency（2026-12-04）
+
+1. **问题**：旧公式 `min(120, count*6)` + 固定近期加分（80/40/10）的频次在 20 次即封顶，旧高频条目恒为 120 分，新条目要在当天用满 7 次（122 分）才能超过它。实测夹具（notepad 30 次/40 天前、explorer 3 次/1 小时前、cmd 1 次/1 分钟前）：呼出首屏 notepad 居首、cmd 垫底，列表顶部长期「化石化」。
+2. **新公式**：`UsageScore = round(min(120, count*6) × 0.5^(age天/7) + 100 × 0.5^(age天))`。频次分量按 7 天半衰期衰减，近期分量按 1 天半衰期衰减（封顶 100）；两个分量都随 age 单调递减，得分范围 0–220，与旧公式的搜索加分同量级。`Bonus()` 与 `Top()` 同口径，非空查询加分同步更新。
+3. **效果**：刚用过的条目置顶（近期分量主导）；近期程度接近时由频次分量决定（同一天用 6 次 > 1 次）；40 天前的高频条目衰减到约 2 分沉底。同一夹具新顺序：explorer（115）> cmd（106）> notepad（2）。
+4. **不变**：`Top()` 仍按 score 降序、同分更近优先；空查询的还原规则（应用行/文件行、跳过已删除目标、上限 50 条）与唤出时刷新不变；没有使用记录时首屏仍只有输入框。
+5. **验证**：`tests/usage_test.cpp` 新增 6 例（空记录、新条目胜旧高频的回归、同近期频次决胜、随时间单调衰减、同分更近优先、limit 与得分上界）；夹具写 `build\` 下的临时 APPDATA 目录，用完恢复环境变量。`--capture` 复测呼出截图，顺序与新公式一致。
+
 ## 15. 系统设置页搜索（2026-11-08）
 
 1. **为什么是静态表**：Windows 没有公开的「枚举设置页」API——Settings 的页面只能通过 `ms-settings:` 协议打开，页面清单藏在应用内部。权威来源是 Microsoft Learn 的 ms-settings URI 表，因此目录写成代码内的 `constexpr` 表（55 条），不解析 `SystemSettings.exe` 的资源、也不做运行时探测。

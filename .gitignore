@@ -1,6 +1,7 @@
 # 工具链与构建产物
 .toolchain/
 build/
+.tmp/
 out/
 *.obj
 *.o

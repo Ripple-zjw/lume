@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <ctime>
 
 #include "core/log.h"
@@ -39,18 +40,18 @@ std::wstring Sanitize(const std::wstring& value) {
   return out;
 }
 
+// 平滑衰减 frecency：频次分量保留 min(120, count*6) 量级，但按 7 天半衰期随时间衰减；
+// 近期分量按 1 天半衰期衰减（封顶 100）。刚用过的条目置顶，旧高频条目不再永久压住
+// 最近打开的条目；近期程度接近时次数多的在前。两个分量都随 age 单调递减。
 size_t UsageScore(uint32_t count, uint64_t last, uint64_t now) {
   constexpr uint64_t kDay = 24 * 60 * 60;
   const uint64_t age = now > last ? now - last : 0;
-  size_t score = std::min<size_t>(120, static_cast<size_t>(count) * 6);
-  if (age <= kDay) {
-    score += 80;
-  } else if (age <= 7 * kDay) {
-    score += 40;
-  } else if (age <= 30 * kDay) {
-    score += 10;
-  }
-  return score;
+  const double ageDays = static_cast<double>(age) / static_cast<double>(kDay);
+  const double frequency =
+      static_cast<double>(std::min<size_t>(120, static_cast<size_t>(count) * 6)) *
+      std::pow(0.5, ageDays / 7.0);
+  const double recency = 100.0 * std::pow(0.5, ageDays);
+  return static_cast<size_t>(std::lround(frequency + recency));
 }
 
 }  // namespace
