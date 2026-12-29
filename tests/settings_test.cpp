@@ -72,3 +72,16 @@ TEST(SettingsCarriesDefaultFilterSet) {
   const std::vector<std::wstring> labels = FilterChipLabels(settings.filters);
   CHECK_EQ(labels.size(), static_cast<size_t>(7));
 }
+
+TEST(EmptyFilterCollectionAndRepeatedLoad) {
+  AppDataFixture fixture(L"build\\settings-empty-filters");
+  AppSettings source;
+  source.filters.groups.clear();
+  source.fileRoots = {L"C:\\Lume", L"D:\\文档"};
+  CHECK_TRUE(SettingsStore::Save(source));
+  AppSettings loaded;
+  CHECK_TRUE(SettingsStore::Load(&loaded));
+  CHECK_TRUE(SettingsStore::Load(&loaded));
+  CHECK_TRUE(loaded.filters.groups.empty());
+  CHECK_EQ(loaded.fileRoots, source.fileRoots);
+}

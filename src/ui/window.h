@@ -10,13 +10,10 @@
 
 #include "app/settings.h"
 #include "platform/tray.h"
-#include "search/app_entry.h"
-#include "search/everything_index.h"
-#include "search/file_index.h"
-#include "search/result.h"
-#include "search/usage.h"
+#include "services/search_service.h"
 #include "ui/icon_cache.h"
 #include "ui/input.h"
+#include "ui/motion.h"
 #include "ui/scene.h"
 #include "ui/settings_window.h"
 #include "ui/theme.h"
@@ -25,10 +22,6 @@ class Renderer;
 
 const wchar_t* WindowClassName();
 constexpr UINT kMsgToggle = WM_APP + 1;
-// Everything 的「去掉 ext: 下推」重试：必须从 WM_COPYDATA 处理里延后出来发，
-// 否则会和 Everything 投递回复的 SendMessage 互相等待（它的投递超时是 3 秒）。
-constexpr UINT kMsgEverythingRetry = WM_APP + 2;
-
 class LauncherWindow {
  public:
   LauncherWindow() = default;
@@ -90,10 +83,7 @@ class LauncherWindow {
   void MoveSelection(int delta);
   void ScrollBy(int delta);
   void RebuildRows();
-  // 先按当前来源刷新 fileHits_，再重建行（本地同步搜索 / Everything 发异步请求）。
   void RefreshResults();
-  void UpdateFileHits();
-  void RequestEverythingRows();
   // 当前生效的筛选组；nullptr = 「全部」或筛选已关闭。
   const FilterGroup* CurrentFilterGroup() const;
   // 切换筛选组（0 = 全部）。会重新查询、淡入、持久化并记日志。
@@ -101,15 +91,13 @@ class LauncherWindow {
   void CycleFilter(int delta);
   // 托盘左键：只显示、不切换（一次点击会来两条通知，去抖后只处理一次）。
   void ShowFromTray();
-  // Everything 模式下按需删除本地快照：只有连上并索引就绪时才删，否则留到下次重试。
-  void TryDeleteSnapshotForEverything();
   void Refilter();
   void PreloadIcons(bool warm);
   void ApplySettings(const AppSettings& settings);
   // 打开日志文件（文件还不存在或没有关联程序时退回打开所在目录）。
   bool OpenLogFile();
   void HandleTrayCommand(UINT command);
-  // 客户端像素坐标 → 面板相对 DIP（扣掉阴影边距与 DPI 缩放，并抵消唤出动画的缩放）。
+  // 客户端像素坐标 → 面板相对 DIP（扣掉阴影边距与 DPI 缩放，并抵消唤出动画的位移）。
   void ToPanelDip(int clientX, int clientY, float* xDip, float* yDip) const;
   // ToPanelDip 的正向对偶：面板相对 DIP → 客户端像素（IME 定位与合成鼠标共用）。
   POINT PanelDipToClient(float xDip, float yDip) const;
@@ -125,10 +113,9 @@ class LauncherWindow {
   bool HandleChar(wchar_t ch);
   bool HandleIme(UINT message, WPARAM wParam, LPARAM lParam);
   void ResetQuery();
-  void StartSelectionAnimation();
   void StartContentFade();
   void StartShowAnimation();
-  // 唤出动画的起始态（中心一个点 + 全透明；关掉动画时直接到位）。
+  // 唤出动画的起始态（向下偏移 + 全透明；关掉动画时直接到位）。
   // ShowWindow 之前也要用它出帧，所以与启动时钟的 StartShowAnimation 分开。
   void ResetShowAnimationState();
   void TickAnimation();
@@ -144,19 +131,11 @@ class LauncherWindow {
   Theme theme_;
   AppSettings settings_;
   TextInput input_;
-  std::vector<AppEntry> apps_;
-  FileIndex files_;
-  // 当前查询的文件命中（本地索引同步产生，Everything 模式由回复消息异步更新）。
-  std::vector<FileHit> fileHits_;
-  EverythingIndex everything_;
-  uint32_t queryGeneration_ = 0;
-  bool filesRunning_ = false;
-  // 切到 Everything 时它还没连上：先保留 files.idx，等连上后再删。
-  bool pendingSnapshotDelete_ = false;
-  uint64_t lastEverythingErrorLogAt_ = 0;
-  LARGE_INTEGER everythingRequestedAt_{};
-  UsageStore usage_;
-  uint64_t fileVersionSeen_ = 0;
+  SearchService search_;
+  bool selectionMoved_ = false;
+  bool deferredEnter_ = false;
+  bool deferredShift_ = false;
+  bool deferredCtrl_ = false;
   uint64_t iconVersionSeen_ = 0;
   TrayIcon tray_;
   std::unique_ptr<SettingsWindow> settingsWindow_;
@@ -176,14 +155,10 @@ class LauncherWindow {
   // 最近一次托盘左键的时间（GetTickCount64）：用于去抖和「shell 抢前台不算失活」。
   uint64_t lastTrayClickAt_ = 0;
   bool mouseTracking_ = false;  // 已向系统登记 TME_LEAVE
-  // 纯扩展名组下推 Everything 后 0 条时的一次性重试标记（"查询\n组名"）。
-  std::wstring pushdownRetryKey_;
-  // 正在处理 Everything 的回复：此期间绝不能回调 Everything（否则卡 3 秒，见 kMsgEverythingRetry）。
-  bool handlingEverythingReply_ = false;
   float selectionRow_ = 0.0f;
   float contentAlpha_ = 1.0f;
-  float showAlpha_ = 1.0f;
-  float showScale_ = 1.0f;
+  motion::Frame reveal_;
+  bool motionEnabled_ = true;
   bool caretVisible_ = true;
   int trayRetries_ = 0;
   bool glass_ = false;
@@ -193,7 +168,7 @@ class LauncherWindow {
   UINT heightPx_ = 0;
 
   bool animating_ = false;
-  // 唤出动画期间收到的合成鼠标注入：等长大到位再投，否则坐标会落在还在放大的面板上。
+  // 唤出动画期间收到的合成鼠标注入：等待窗口稳定后投递。
   int pendingInjectRow_ = -1;
   bool pendingInjectClick_ = false;
   bool showAnimating_ = false;

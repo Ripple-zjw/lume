@@ -10,24 +10,7 @@
 #include "app/settings.h"
 #include "search/everything_index.h"
 
-// 索引页的只读状态（由 LauncherWindow 从 FileIndex / EverythingIndex 汇总后回填）。
-struct IndexStatus {
-  std::wstring fileSearch;      // local / everything（实际生效的来源）
-  std::wstring directory;       // 生效的快照目录（空 = 默认）
-  std::wstring defaultDirectory;// 默认快照目录（%LOCALAPPDATA%\Lume 或 exe 目录）
-  std::wstring snapshotPath;    // <directory>\files.idx
-  uint64_t snapshotBytes = 0;   // 0 = 尚未生成
-  size_t entries = 0;
-  uint64_t lastRebuildDurationMs = 0;
-  int limitMB = 512;
-  bool rebuilding = false;
-  bool snapshotWritable = true;
-  // fileSearch == everything 时的连接状态
-  bool evAvailable = false;
-  bool evDbLoaded = false;
-  std::wstring evVersion;   // "1.4.1.1028"
-  std::wstring evError;     // 不可用原因
-};
+#include "services/index_status.h"
 
 // 「关于」页的只读信息（由 LauncherWindow 汇总）。
 struct AboutInfo {
@@ -72,6 +55,13 @@ class SettingsWindow {
   static LRESULT CALLBACK Thunk(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
   LRESULT Handle(UINT message, WPARAM wParam, LPARAM lParam);
   void CreateControls();
+  void CreateGeneralPage();
+  void CreateFilterPage();
+  void CreateAboutPage();
+  void CreateIndexPage();
+  void ApplyFont(HWND control);
+  HWND Label(const wchar_t* text, int x, int y, int w);
+  HWND Button(const wchar_t* text, int id, int x, int y, int w, int h);
   void Populate();
   // 应用配置；close = true 时应用后关闭窗口（保存），false 时留在窗口里（应用）。
   bool ApplyConfiguration(bool close);

@@ -34,7 +34,7 @@ struct SceneState {
   float selectionRow = 0.0f;   // 动画中的选中行（可为小数）
   float contentAlpha = 1.0f;   // 结果区淡入
   float globalAlpha = 1.0f;    // 整窗淡入（唤出动画）
-  float showScale = 1.0f;      // 整窗缩放（唤出动画，以画布中心为原点；1.0 = 到位）
+  float offset = 0;  // Vertical entrance translation in DIP.
   bool glass = false;
 };
 
@@ -43,7 +43,7 @@ class Scene {
  public:
   static constexpr int kMaxVisibleRows = 6;
   // 芯片行几何（面板相对 DIP）：与 Scene::ChipAt 共用同一份常量。
-  static constexpr float kChipTop = 76.0f;
+  static constexpr float kChipTop = 81.0f;
   static constexpr float kChipLeft = 20.0f;
 
   bool Init(Renderer& renderer, const Theme& theme, IconCache* icons = nullptr);
@@ -76,6 +76,7 @@ class Scene {
   std::wstring queryKey_;
   ComPtr<IDWriteTextLayout> queryLayout_;
   ComPtr<IDWriteTextLayout> placeholderLayout_;
+  ComPtr<IDWriteTextLayout> escapeLayout_;
   float caretDipX_ = 0.0f;
   float scrollOffset_ = 0.0f;
   size_t queryCaret_ = 0;

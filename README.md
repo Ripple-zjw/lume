@@ -6,6 +6,12 @@ Windows 11 上的高性能启动器（Spotlight / Raycast 风格）：按 `Alt+S
 
 变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
+## 0.3.0 本地版本
+
+唤出面板保持原字号，在 165 毫秒内上浮 10 DIP，搜索框先显示，随后出现结果。可在「设置 → 常规」关闭动画。关闭 Windows 动画时也会直接显示。
+
+本地查询在后台运行。连续输入时只保留最新请求，文件结果到达后，已用键盘选中的目标会尽量保持选中。支持继续使用旧版 settings.conf、usage.conf 和 files.idx。
+
 ## 下载与安装
 
 从 [Releases](https://github.com/Ripple-zjw/lume/releases/latest) 下载最新的 `Lume-<版本>-win64.zip`，解压后双击 `Install.cmd` 即可。包内容：`Lume.exe` + `Install.cmd` + `README.txt`。
@@ -33,7 +39,7 @@ Windows 11 上的高性能启动器（Spotlight / Raycast 风格）：按 `Alt+S
 | `Ctrl+Enter` | 以管理员身份运行（应用） |
 | `↑` `↓`、`PgUp` `PgDn`、`Home` `End` | 选择结果并自动滚动 |
 | `Tab` / `Shift+Tab` / `Ctrl+1..9` | 切换筛选组（`1` 是「全部」） |
-| `Esc` | 清空输入，或隐藏窗口 |
+| `Esc` | 取消输入法组字，或隐藏窗口 |
 | `Ctrl+V` | 粘贴（会清洗换行） |
 
 ### 鼠标
@@ -95,9 +101,12 @@ Windows 11 上的高性能启动器（Spotlight / Raycast 风格）：按 `Alt+S
 
 ## 构建
 
+PowerShell 7 默认最多并发编译 6 个源文件，可用 `-Jobs 2` 降低内存占用。Windows PowerShell 5.1 使用串行构建。
+
 ```powershell
 # 仅首次：下载并校验 MinGW-w64（264MB，解压约 1.5GB 到 .toolchain/，不写入系统 PATH）
 node tools/fetch-toolchain.mjs
+tar.exe -xf .toolchain/download/winlibs.zip -C .toolchain
 
 # 可选：重新获取 Everything SDK 源码（third_party/everything/ 已入库，通常不用跑）
 # 有本地 zip 时优先复用：--local=<Everything-SDK.zip>；校验整包 SHA256 后只解出所需 3 个文件
@@ -115,15 +124,19 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 `-Config Test` 会编译 `tests/` 与 `src/core`、`src/search` 的被测源码，运行后逐条打印 `[PASS]/[FAIL]`，
 有任何断言失败就以非 0 退出（CI 用同一个入口）。
 
+在真实桌面上退出旧版后，用 `pwsh -File .\tools\desktop-smoke.ps1` 检验本地异步查询、托盘去抖、筛选、设置重启和 Everything（可用时）。测试使用独立的配置与索引目录，日志保留在 build 下。
+
+`tools/regression.ps1` 还会实际打开临时文本文件、保存设置并检查开机自启权限。自启读写使用临时注册表项，不改动现有自启路径。
+
 ### 发布包
 
 ```powershell
 # 编译 + 打 zip 发布包（版本号同时用于目录/文件名，需与 assets/app.rc 一致）
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Recompile -Package
-# 产物：dist\Lume-0.2.6-win64.zip（以及同名目录，便于先本地试跑）
+# 产物：dist\Lume-0.3.0-win64.zip（以及同名目录，便于先本地试跑）
 ```
 
-压缩包内容：`Lume.exe`（单文件、静态链接）+ `Install.cmd` + `README.txt`（系统要求、快捷键、首次索引、卸载）。解压即用，不需要安装。`README.txt` 模板在 `packaging\README.txt`；`-Package` 会校验 exe 的 `ProductVersion` 与 `-Version`（默认 `0.2.6`）一致，并打印 zip 的 SHA256。
+压缩包内容：`Lume.exe`（单文件、静态链接）+ `Install.cmd` + `README.txt`（系统要求、快捷键、首次索引、卸载）。解压即用，不需要安装。`README.txt` 模板在 `packaging\README.txt`；`-Package` 会校验 exe 的 `ProductVersion` 与 `-Version`（默认 `0.3.0`）一致，并打印 zip 的 SHA256。
 
 ### 低完整性环境（DSH/受限工作区）
 
@@ -238,11 +251,17 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Recompile -Package
 ## 目录结构
 
 ```
-src/main.cpp               CLI 解析与入口分发
+src/main.cpp               Windows 入口、DPI、COM 与控制台
+src/cli/                   命令行解析与分发
+src/diagnostics/           诊断、自检、截图及交互探针
+src/services/              查询调度、异步文件检索、索引状态
+src/ui/launcher/           输入与 IME、选中项、设置接入与动画
+src/ui/settings/           四个设置页、热键捕获、控件及配置校验
+src/launch/action.cpp      结果动作与修饰键分发
 src/app/version.h          应用名与版本号（代码侧单一来源，改版本见文件内注释）
-src/app/                   常驻应用：单实例、热键、显示/隐藏、截图模式、测试注入
+src/app/                   应用生命周期、单实例、热键、命令行配置覆盖
 src/app/settings.cpp       设置读写（settings.conf，多路径回退）
-src/ui/window.cpp          窗口、托盘、设置入口、定位/激活、输入与 IME、键盘与鼠标、动效、动态高度
+src/ui/window.cpp          窗口消息、托盘、定位/激活、动态高度
 src/ui/settings_window.cpp 设置窗（常规 / 索引 / 筛选 / 关于四页）
 src/ui/input.cpp           单行输入状态（码点移动、粘贴、组字）
 src/ui/renderer.cpp        D3D11/DXGI/DirectComposition/D2D/DWrite/WIC 与出图
@@ -256,7 +275,8 @@ src/search/app_entry.h     应用条目模型与索引/过滤接口
 src/search/app_index.cpp   开始菜单/AppsFolder/App Paths 收集、去重、磁盘缓存
 src/search/settings_pages.* Windows 设置页目录（55 条 ms-settings 深链 + 中英关键词 + 协议探测）
 src/search/scorer.cpp      模糊评分与过滤
-src/search/file_index.cpp  文件枚举、快照、watcher、文件检索
+src/search/file_index.cpp  索引生命周期与调度
+src/search/index/          文件枚举、存储、快照、监听与检索
 src/search/file_hit.h      文件命中模型（两个搜索来源共用）+ 单次上限
 src/search/file_score.*    文件名/路径评分口径（本地索引与 Everything 共用）
 src/search/everything_index.* Everything 文件搜索后端（官方 SDK 源码、非阻塞 IPC）
@@ -337,7 +357,7 @@ docs/images/p6/            P6 排序修复 / Everything / 关于页 / 筛选组 
 - IME 接入：`WM_IME_START/COMPOSITION/ENDCOMPOSITION`、`GCS_COMPSTR`/`GCS_RESULTSTR`/`GCS_CURSORPOS`；组字串带下划线渲染，`ImmSetCompositionWindow(CFS_POINT)` 跟随光标定位候选窗，`ImmSetCompositionFontW` 同步字号。
 - 虚拟化列表：12 条样例、可见 6 行、滚动窗口只绘制可见行；↑↓/PgUp/PgDn/Home/End 选择并自动滚动。
 - 键盘语义：Enter 记录启动（P3 接真实启动）、Shift+Enter/Ctrl+Enter 预留、Esc 取消组字或隐藏。
-- 动效：唤出 300ms 从中心一点平滑放大（0.02→1.0，smoothstep）、选中迁移 120ms 缓动、结果刷新 80ms 淡入；QPC 帧计时器按需启停。
+- 动效：唤出 165ms 上浮 10 DIP，输入框和结果分层淡入，跟随 Windows 减少动画偏好、选中迁移 120ms 缓动、结果刷新 80ms 淡入；QPC 帧计时器按需启停。
 - 资源缓存：查询布局按「显示文本 + 组字区间」缓存，行布局按内容签名缓存，光标/组字只在变化时重建。
 - 自动化验证钩子：`--type`（输入）、`--keys`（按键序列）、`--compose`（注入组字）、`--capture-ms`（任意时刻截图）。
 - 3 DPI × 2 主题基线 + 输入/组字/淡入状态截图：`docs/images/p2/`。

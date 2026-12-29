@@ -1,4 +1,5 @@
 #include "app/settings.h"
+#include "core/text_store.h"
 
 #include <windows.h>
 
@@ -40,16 +41,6 @@ bool ReadWholeFile(const std::wstring& path, std::string* data) {
   const BOOL ok = ReadFile(file, data->data(), static_cast<DWORD>(data->size()), &read, nullptr);
   CloseHandle(file);
   return ok != 0 && static_cast<size_t>(read) == data->size();
-}
-
-bool WriteWholeFile(const std::wstring& path, const std::string& data) {
-  HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) return false;
-  DWORD written = 0;
-  const BOOL ok = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
-  CloseHandle(file);
-  return ok != 0 && static_cast<size_t>(written) == data.size();
 }
 
 std::wstring Trim(const std::wstring& value) {
@@ -108,7 +99,8 @@ bool SettingsStore::Load(AppSettings* settings) {
     return false;
   };
   if (!tryLoad(Paths(), false)) tryLoad(LegacyPaths(), true);
-  if (!loaded) return false;
+  if (!loaded || !settings) return false;
+  *settings = AppSettings{};
   const std::wstring text = Utf8ToWide(data);
   bool sawFilterGroup = false;
   size_t start = 0;
@@ -161,6 +153,9 @@ bool SettingsStore::Load(AppSettings* settings) {
           !(value == L"0" || value == L"false" || value == L"off" || value == L"no");
     } else if (key == L"filterActive") {
       settings->filters.active = _wtoi(value.c_str());
+    } else if (key == L"filterGroupCount" && value == L"0") {
+      settings->filters.groups.clear();
+      sawFilterGroup = true;
     } else if (key == L"filterGroup") {
       // 组行按出现顺序排列；第一条组行出现时丢掉默认组，避免默认 + 自定义混在一起。
       if (!sawFilterGroup) {
@@ -213,6 +208,7 @@ bool SettingsStore::Save(const AppSettings& settings, std::wstring* savedPath) {
   text += std::wstring(L"logLevel=") + LogLevelName(LogLevelFromText(settings.logLevel)) + L"\n";
   text += std::wstring(L"filterEnabled=") + (settings.filters.enabled ? L"1" : L"0") + L"\n";
   text += L"filterActive=" + std::to_wstring(settings.filters.active) + L"\n";
+  if (settings.filters.groups.empty()) text += L"filterGroupCount=0\n";
   for (const FilterGroup& group : settings.filters.groups) {
     text += L"filterGroup=" + EncodeFilterGroup(group) + L"\n";
   }
@@ -220,7 +216,7 @@ bool SettingsStore::Save(const AppSettings& settings, std::wstring* savedPath) {
     text += L"fileRoot=" + root + L"\n";
   }
   for (const std::wstring& path : Paths()) {
-    if (WriteWholeFile(path, WideToUtf8(text))) {
+    if (ReplaceTextFile(path, WideToUtf8(text))) {
       Log(L"设置已保存: %ls", path.c_str());
       if (savedPath) *savedPath = path;
       return true;

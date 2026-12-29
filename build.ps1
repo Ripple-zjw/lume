@@ -11,11 +11,12 @@
 [CmdletBinding()]
 param(
   [ValidateSet('Debug', 'Release', 'Test')][string]$Config = 'Release',
+  [ValidateRange(1,16)][int]$Jobs = 6,
   [switch]$Run,
   [switch]$Recompile,
   # 打发布包：dist\Lume-<Version>-win64\{Lume.exe, Install.cmd, README.txt} + 同名 zip
   [switch]$Package,
-  [string]$Version = '0.2.6'
+  [string]$Version = '0.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -123,6 +124,10 @@ function Invoke-BuildTarget {
   )
   if ($Sources.Count -eq 0) { throw "No sources found for $Name" }
   $newestHeader = Get-NewestWriteTime (Join-Path $Root 'src')
+  if ($Name -eq 'LumeTests') {
+    $testHeader = Get-NewestWriteTime (Join-Path $Root 'tests')
+    if ($testHeader -gt $newestHeader) { $newestHeader = $testHeader }
+  }
   $thirdPartyHeader = Get-NewestWriteTime (Join-Path $Root 'third_party')
   if ($thirdPartyHeader -gt $newestHeader) { $newestHeader = $thirdPartyHeader }
   $objects = @()
@@ -143,6 +148,7 @@ function Invoke-BuildTarget {
       $compiled++
     }
   }
+  $queue = @()
   foreach ($src in $Sources) {
     $rel = $src.FullName.Substring($Root.Length).TrimStart('\', '/')
     $obj = Join-Path $ObjDir (($rel -replace '[\\/]', '_') -replace '\.cpp$', '.o')
@@ -154,8 +160,27 @@ function Invoke-BuildTarget {
     }
     if ($rebuild) {
       Write-Host ("  CC  {0}" -f $rel) -ForegroundColor DarkGray
-      Invoke-NativeTool -Tool $Gpp -Arguments (@($common) + $ExtraFlags + @('-c', $src.FullName, '-o', $obj)) -Label "compile $rel"
+      $queue += [pscustomobject]@{
+        Label = "compile $rel"
+        Arguments = @($common) + $ExtraFlags + @('-c', $src.FullName, '-o', $obj)
+      }
       $compiled++
+    }
+  }
+
+  if ($PSVersionTable.PSVersion.Major -ge 7 -and $Jobs -gt 1 -and $queue.Count -gt 1) {
+    $invoke = (Get-Command Invoke-NativeTool).Definition
+    $failures = @($queue | ForEach-Object -Parallel {
+      try {
+        & ([scriptblock]::Create($using:invoke)) -Tool $using:Gpp -Arguments $_.Arguments -Label $_.Label
+      } catch {
+        $_.Exception.Message
+      }
+    } -ThrottleLimit $Jobs)
+    if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+  } else {
+    foreach ($job in $queue) {
+      Invoke-NativeTool -Tool $Gpp -Arguments $job.Arguments -Label $job.Label
     }
   }
 
@@ -187,6 +212,7 @@ if ($Config -eq 'Test') {
                  @(Get-Sources (Join-Path $Root 'src\core'))
   foreach ($relative in @(
       'src\app\settings.cpp',
+      'src\ui\input.cpp',
       'src\search\scorer.cpp',
       'src\search\filter.cpp',
       'src\search\file_score.cpp',
@@ -196,6 +222,8 @@ if ($Config -eq 'Test') {
       'src\search\file_index.cpp')) {
     $testSources += Get-Item -LiteralPath (Join-Path $Root $relative)
   }
+  $testSources += @(Get-Sources (Join-Path $Root 'src\search\index'))
+  $testSources += Get-Item -LiteralPath (Join-Path $Root 'src\services\local_query.cpp')
   $testExe = Join-Path $BuildDir 'lume_tests.exe'
   Invoke-BuildTarget -Name 'LumeTests' -Sources $testSources -ExePath $testExe | Out-Null
   & $testExe

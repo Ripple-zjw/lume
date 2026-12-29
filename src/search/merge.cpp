@@ -120,6 +120,7 @@ std::vector<ResultRow> BuildMergedRows(const std::vector<AppEntry>& apps,
                                        const std::wstring& query, size_t limit,
                                        bool withPlaceholder, const FilterGroup* filter) {
   std::vector<ResultRow> rows;
+  if (limit == 0) return rows;
 
   if (!query.empty()) {
     const DWORD attributes = GetFileAttributesW(query.c_str());
@@ -151,11 +152,15 @@ std::vector<ResultRow> BuildMergedRows(const std::vector<AppEntry>& apps,
   }
 
   if (!filter || filter->includeApps) {
-    for (const AppEntry* entry : FilterEntries(apps, query)) {
-      const size_t bonus = usage ? usage->Bonus(entry->launchTarget) : 0;
+    // Score each app once. Apply the common limit only after quality,
+    // launch frequency and hits from all providers have been considered.
+    for (const auto& candidate : apps) {
+      const auto* entry = &candidate;
       bool titleHit = false;
       uint8_t quality = 0;
       const size_t score = ScoreEntry(*entry, query, &titleHit, &quality);
+      if (!score) continue;
+      const size_t bonus = usage ? usage->Bonus(entry->launchTarget) : 0;
       // 标题命中=应用优先级；只有详情/启动路径命中时按“路径命中”处理（UWP 的 AUMID 与设置页除外）。
       const uint8_t tier = (titleHit || entry->IsUwp() || entry->IsSettings()) ? kTierApplication
                                                                               : kTierPathOnly;

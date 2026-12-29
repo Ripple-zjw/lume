@@ -27,6 +27,7 @@ class FileIndex {
   // 删除旧快照、读快照（若根目录匹配）并启动后台重建 + watcher。
   bool Start();
   void Stop();
+  void ReleaseStorage();  // After Stop, release RAM without deleting the disk snapshot.
 
   // 仅清除：删除快照文件并清空内存索引，不自动重建（设置窗「清除索引」）。
   void ClearIndex();
@@ -57,7 +58,8 @@ class FileIndex {
   // filter 非空时只返回属于该筛选组的命中；过滤发生在候选打分之后、截断之前，
   // 所以不会出现「前 80 条都是别的类型、真正的命中被截掉」。
   std::vector<FileHit> Search(const std::wstring& query, size_t limit,
-                              const FilterGroup* filter = nullptr) const;
+                              const FilterGroup* filter = nullptr,
+                              const std::atomic<uint32_t>* current = nullptr, uint32_t id = 0) const;
   size_t size() const;
   uint64_t version() const { return version_.load(); }
   // 是否正在后台重建（设置窗状态用）。
@@ -105,13 +107,7 @@ class FileIndex {
     std::unordered_multimap<uint64_t, uint32_t> directoryIndex;  // FNV(lower dir) -> index
     uint64_t serializedBytes = 0;
   };
-  struct RootData {
-    std::vector<Directory> directories;
-    std::vector<Entry> entries;
-    std::vector<wchar_t> names;
-    std::unordered_multimap<uint64_t, uint32_t> directoryIndex;
-    uint64_t serializedBytes = 0;
-  };
+  using RootData = Storage;
 
   void EnsureRoots();
   void EnumerateRoot(const std::wstring& root, uint64_t byteQuota, RootData* data,
@@ -144,8 +140,7 @@ class FileIndex {
   bool persistSnapshot_ = true;
 
   std::vector<std::thread> watchers_;
-  std::vector<HANDLE> watchHandles_;
-  std::mutex watchMutex_;
+  HANDLE stopEvent_ = nullptr;
   std::thread worker_;
   std::mutex workerMutex_;
   std::condition_variable workerCv_;

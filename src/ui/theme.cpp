@@ -18,7 +18,7 @@ float PanelHeight(const Theme& theme, int rows, bool withChips) {
   // 芯片行插在搜索框与列表之间：有关闭筛选时整行不占高度，几何与旧版完全一致。
   const float listTop = theme.listTop + (withChips ? theme.filterRow : 0.0f);
   // rows == 0：没有推荐/结果时面板只留输入框（列表起点 + 底部内边距）。
-  if (rows < 1) return listTop + theme.bottomPadding;
+  if (rows < 1) return withChips ? listTop : theme.searchArea;
   return listTop + rows * (theme.rowHeight + theme.rowGap) - theme.rowGap +
          theme.bottomPadding;
 }
@@ -35,23 +35,23 @@ Theme MakeTheme(ThemeMode mode, DWORD accentRgb) {
   theme.accentOn = Rgba(0xFFFFFF, 0.98f);
 
   if (theme.dark) {
-    theme.panel = Rgba(0x1B1B1F, 0.88f);
+    theme.panel = Rgba(0x151923, 1.0f);
     theme.border = Rgba(0xFFFFFF, 0.10f);
     theme.textPrimary = Rgba(0xFFFFFF, 0.95f);
-    theme.textSecondary = Rgba(0xFFFFFF, 0.50f);
-    theme.textPlaceholder = Rgba(0xFFFFFF, 0.36f);
+    theme.textSecondary = Rgba(0xD4DEEF, 0.76f);
+    theme.textPlaceholder = Rgba(0xCFD9EA, 0.61f);
     theme.selectedFill = D2D1::ColorF(accent.r, accent.g, accent.b, 0.16f);
     theme.hoverFill = Rgba(0xFFFFFF, 0.06f);
     theme.divider = Rgba(0xFFFFFF, 0.07f);
-    theme.glow = Rgba(0xFFFFFF, 0.07f);
+    theme.glow = Rgba(0x91B5FF, 0.045f);
     theme.shadow = Rgba(0x000000, 0.55f);
     theme.tileText = Rgba(0xFFFFFF, 0.97f);
   } else {
-    theme.panel = Rgba(0xF7F7FA, 0.86f);
+    theme.panel = Rgba(0xFBFCFF, 1.0f);
     theme.border = Rgba(0x000000, 0.09f);
     theme.textPrimary = Rgba(0x17171C, 0.92f);
-    theme.textSecondary = Rgba(0x17171C, 0.55f);
-    theme.textPlaceholder = Rgba(0x17171C, 0.38f);
+    theme.textSecondary = Rgba(0x25324B, 0.74f);
+    theme.textPlaceholder = Rgba(0x33405A, 0.68f);
     theme.selectedFill = D2D1::ColorF(accent.r, accent.g, accent.b, 0.14f);
     theme.hoverFill = Rgba(0x000000, 0.04f);
     theme.divider = Rgba(0x000000, 0.07f);

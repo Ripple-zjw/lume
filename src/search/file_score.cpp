@@ -23,10 +23,12 @@ uint64_t QueryMask(const std::wstring& needle) {
 
 uint8_t NameQuality(std::wstring_view name, const std::wstring& needle) {
   const std::wstring_view query(needle);
-  if (name == query) return 4;  // 字面完全一致（例如目录名就是 game）
-  const size_t dot = name.find_last_of(L'.');
-  if (dot != std::wstring_view::npos && dot > 0 && name.substr(0, dot) == query) return 3;
-  if (name.size() >= query.size() && name.compare(0, query.size(), query) == 0) return 2;
+  if (name.starts_with(query)) {
+    if (name.size() == query.size()) return 4;
+    if (!query.empty() && name[query.size()] == L'.' &&
+        name.find(L'.', query.size() + 1) == std::wstring_view::npos) return 3;
+    return 2;
+  }
   if (name.find(query) != std::wstring_view::npos) return 1;
   return 0;
 }

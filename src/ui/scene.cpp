@@ -1,4 +1,5 @@
 #include "ui/scene.h"
+#include "ui/motion.h"
 
 #include <algorithm>
 #include <cmath>
@@ -10,8 +11,8 @@
 namespace {
 
 constexpr float kInputLeft = 64.0f;
-constexpr float kInputTop = 17.0f;
-constexpr float kInputMaxWidth = 628.0f;
+constexpr float kInputTop = 20.0f;
+constexpr float kInputMaxWidth = 578.0f;
 constexpr float kCaretTop = 22.0f;
 constexpr float kCaretHeight = 28.0f;
 // 行高亮/命中区域左右内缩（与选中态圆角块一致）。
@@ -56,7 +57,7 @@ bool Scene::Init(Renderer& renderer, const Theme& theme, IconCache* icons) {
                     &queryFormat_)) {
     return false;
   }
-  if (!CreateFormat(factory, theme.fontFamily, theme.titleFontSize, DWRITE_FONT_WEIGHT_NORMAL,
+  if (!CreateFormat(factory, theme.fontFamily, theme.titleFontSize, DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     &titleFormat_)) {
     return false;
   }
@@ -68,9 +69,19 @@ bool Scene::Init(Renderer& renderer, const Theme& theme, IconCache* icons) {
                     &glyphFormat_)) {
     return false;
   }
+  // Preserve the filename at the end of a long path.
+  for (auto* format : {titleFormat_.Get(), subtitleFormat_.Get()}) {
+    ComPtr<IDWriteInlineObject> ellipsis;
+    if (SUCCEEDED(factory->CreateEllipsisTrimmingSign(format, ellipsis.Put()))) {
+      const bool path = format == subtitleFormat_.Get();
+      DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                               path ? 92u : 0u, path ? 1u : 0u};
+      format->SetTrimming(&trimming, ellipsis.Get());
+    }
+  }
   glyphFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
   glyphFormat_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-  if (!CreateFormat(factory, theme.fontFamily, theme.queryFontSize, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+  if (!CreateFormat(factory, theme.fontFamily, 21.0f, DWRITE_FONT_WEIGHT_NORMAL,
                     &placeholderFormat_)) {
     return false;
   }
@@ -80,13 +91,18 @@ bool Scene::Init(Renderer& renderer, const Theme& theme, IconCache* icons) {
     return false;
   }
 
+  if (FAILED(factory->CreateTextLayout(L"Esc", 3, chipFormat_.Get(), 38, 24,
+                                       escapeLayout_.Put()))) return false;
+  escapeLayout_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  escapeLayout_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+
   HRESULT hr = renderer.context()->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), brush_.Put());
   if (FAILED(hr)) {
     LogHr(L"CreateSolidColorBrush", hr);
     return false;
   }
 
-  if (FAILED(factory->CreateTextLayout(L"搜索应用与文件", 7, placeholderFormat_.Get(), 560.0f,
+  if (FAILED(factory->CreateTextLayout(L"搜索应用、文件或系统设置", 11, placeholderFormat_.Get(), 560.0f,
                                        40.0f, placeholderLayout_.Put()))) {
     LogError(L"占位文本布局创建失败");
     return false;
@@ -155,25 +171,30 @@ void Scene::UpdateCaretMetrics(const SceneState& state) {
 }
 
 void Scene::EnsureRowLayouts(const SceneState& state) {
-  std::vector<std::wstring> signature;
-  signature.reserve(state.rows.size() * 4);
-  for (const ResultRow& row : state.rows) {
-    signature.push_back(row.title);
-    signature.push_back(row.subtitle);
-    signature.push_back(row.glyph);
-    signature.push_back(row.iconKey);
+  // Only shape the visible slice. Scroll and row content, not animation
+  // frames or the number of off-screen hits, determine cache invalidation.
+  const size_t start = std::min(state.rows.size(), static_cast<size_t>(std::max(0, state.scroll)));
+  const size_t end = std::min(state.rows.size(), start + kMaxVisibleRows);
+  bool same = rowSignature_.size() == (end - start) * 3;
+  for (size_t i = start; same && i < end; ++i) {
+    const auto& row = state.rows[i];
+    const size_t j = (i - start) * 3;
+    same = rowSignature_[j] == row.title && rowSignature_[j + 1] == row.subtitle &&
+           rowSignature_[j + 2] == row.glyph;
   }
-  if (signature == rowSignature_ && !titleLayouts_.empty()) return;
-  rowSignature_ = std::move(signature);
+  if (same) return;
+  rowSignature_.clear();
   titleLayouts_.clear();
   subtitleLayouts_.clear();
   glyphLayouts_.clear();
   IDWriteFactory* factory = renderer_->dwrite();
-  for (const ResultRow& row : state.rows) {
+  for (size_t i = start; i < end; ++i) {
+    const auto& row = state.rows[i];
+    rowSignature_.insert(rowSignature_.end(), {row.title, row.subtitle, row.glyph});
     ComPtr<IDWriteTextLayout> title;
     if (SUCCEEDED(factory->CreateTextLayout(row.title.c_str(),
                                             static_cast<UINT32>(row.title.size()),
-                                            titleFormat_.Get(), 420.0f, 18.0f, title.Put()))) {
+                                            titleFormat_.Get(), 556.0f, 22.0f, title.Put()))) {
       titleLayouts_.push_back(std::move(title));
     } else {
       titleLayouts_.emplace_back();
@@ -181,7 +202,7 @@ void Scene::EnsureRowLayouts(const SceneState& state) {
     ComPtr<IDWriteTextLayout> subtitle;
     if (SUCCEEDED(factory->CreateTextLayout(row.subtitle.c_str(),
                                             static_cast<UINT32>(row.subtitle.size()),
-                                            subtitleFormat_.Get(), 600.0f, 16.0f,
+                                            subtitleFormat_.Get(), 556.0f, 18.0f,
                                             subtitle.Put()))) {
       subtitleLayouts_.push_back(std::move(subtitle));
     } else {
@@ -318,17 +339,7 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
   EnsureRowLayouts(state);
   if (withChips) EnsureChipLayouts(state);
 
-  // DPI 缩放之上再叠一层「以画布中心为原点」的唤出缩放。D2D 是行向量约定，
-  // Scale * Translation = 先缩放后平移，平移量正好抵消中心点的位移，所以面板是原地长大。
-  // 走世界变换而不是 DComp 的 SetTransform：后者拉伸的是已栅格化的交换链位图（文字会糊），
-  // 这里每帧按有效字号重新栅格化，放大过程中文字始终清晰。showScale == 1 时退化为纯 DPI 缩放。
-  const float showScale = std::clamp(state.showScale, 0.001f, 1.0f);
-  const float drawScale = scale * showScale;
-  const float centerX = canvasWidth * 0.5f * scale;
-  const float centerY = canvasHeight * 0.5f * scale;
-  ctx->SetTransform(D2D1::Matrix3x2F::Scale(drawScale, drawScale) *
-                    D2D1::Matrix3x2F::Translation(centerX * (1.0f - showScale),
-                                                  centerY * (1.0f - showScale)));
+  ctx->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale));
   ctx->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   ctx->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
@@ -363,25 +374,21 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
     }
   }
 
+  ctx->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+                    D2D1::Matrix3x2F::Translation(0, motion::ShiftPixels(state.offset, scale)));
   const D2D1_ROUNDED_RECT panelRect{
       D2D1::RectF(panel.x, panel.y, panel.x + theme.panelWidth, panel.y + panelHeight),
       theme.corner, theme.corner};
 
-  // 分层柔和阴影。两条约束：
-  // 1) 扩散量比 shadowMargin 少 2 DIP，外面留一圈纯透明——窗口自己的圆角裁剪（DWM 的半径比面板小）
-  //    就不会切到阴影，四角不会出现「比面板更方的硬弧」；
-  // 2) 每层的圆角半径都用 theme.corner（不随扩散变大）：外圈轮廓的圆角与面板一致，
-  //    否则同心放大（radius + spread）会让外圈看起来比面板更「方」。
-  const float shadowLimit = std::max(0.0f, theme.shadowMargin - 2.0f);
-  for (int layer = 6; layer >= 1; --layer) {
-    const float spread = std::min(static_cast<float>(layer) * 2.2f, shadowLimit);
-    if (spread <= 0.0f) break;
-    brush_->SetColor(WithAlpha(theme.shadow, theme.shadow.a * 0.06f * globalAlpha));
-    ctx->FillRoundedRectangle(
-        D2D1::RoundedRect(
-            D2D1::RectF(panelRect.rect.left - spread, panelRect.rect.top - spread,
-                        panelRect.rect.right + spread, panelRect.rect.bottom + spread),
-            theme.corner, theme.corner),
+  // A broad contact shadow with slightly more weight below the surface.
+  for (int layer = 12; layer >= 1; --layer) {
+    const float spread = static_cast<float>(layer);
+    const float drop = spread * 0.38f;
+    brush_->SetColor(ScaleAlpha(theme.shadow, (13 - spread) * 0.012f * globalAlpha));
+    const auto& r = panelRect.rect;
+    ctx->FillRoundedRectangle(D2D1::RoundedRect(
+        D2D1::RectF(r.left - spread, r.top - spread + drop, r.right + spread,
+                    r.bottom + spread + drop), theme.corner + spread, theme.corner + spread),
         brush_.Get());
   }
 
@@ -409,17 +416,26 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
     }
   }
 
-  // 搜索图标
-  brush_->SetColor(ScaleAlpha(WithAlpha(theme.textSecondary, 0.85f), globalAlpha));
-  ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(panel.x + 35.0f, panel.y + 35.0f), 7.0f, 7.0f),
-                   brush_.Get(), 1.8f);
-  ctx->DrawLine(D2D1::Point2F(panel.x + 40.0f, panel.y + 40.0f),
-                D2D1::Point2F(panel.x + 46.0f, panel.y + 46.0f), brush_.Get(), 1.8f);
+  const float hint = panel.x + theme.panelWidth - 60;
+  const auto cap = D2D1::RoundedRect(D2D1::RectF(hint, panel.y + 24, hint + 38, panel.y + 48), 6, 6);
+  brush_->SetColor(ScaleAlpha(theme.hoverFill, globalAlpha));
+  ctx->FillRoundedRectangle(cap, brush_.Get());
+  brush_->SetColor(ScaleAlpha(theme.border, globalAlpha));
+  ctx->DrawRoundedRectangle(cap, brush_.Get());
+  brush_->SetColor(ScaleAlpha(theme.textSecondary, globalAlpha));
+  ctx->DrawTextLayout(D2D1::Point2F(hint, panel.y + 24), escapeLayout_.Get(), brush_.Get());
 
+  brush_->SetColor(ScaleAlpha(theme.accent, globalAlpha));
+  ctx->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(panel.x + 33, panel.y + 34), 8.8f, 8.8f),
+                   brush_.Get(), 2.1f);
+  ctx->DrawLine(D2D1::Point2F(panel.x + 39.5f, panel.y + 40.5f),
+                D2D1::Point2F(panel.x + 46, panel.y + 47), brush_.Get(), 2.2f);
+  ctx->PushAxisAlignedClip(D2D1::RectF(panel.x + kInputLeft - 1, panel.y + 6,
+      panel.x + kInputLeft + kInputMaxWidth, panel.y + 66), D2D1_ANTIALIAS_MODE_ALIASED);
   // 输入文本（组字串已插入显示文本）
   if (state.displayText.empty()) {
     brush_->SetColor(ScaleAlpha(theme.textPlaceholder, globalAlpha));
-    ctx->DrawTextLayout(D2D1::Point2F(panel.x + kInputLeft, panel.y + kInputTop),
+    ctx->DrawTextLayout(D2D1::Point2F(panel.x + kInputLeft + 5.0f, panel.y + kInputTop),
                         placeholderLayout_.Get(), brush_.Get());
   } else if (queryLayout_) {
     brush_->SetColor(ScaleAlpha(theme.textPrimary, globalAlpha));
@@ -437,6 +453,8 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
                     panel.y + kCaretTop + kCaretHeight),
         brush_.Get());
   }
+
+  ctx->PopAxisAlignedClip();
 
   // 分隔线：没有推荐/结果、也没有筛选芯片时不画
   if (!state.rows.empty() || withChips) {
@@ -461,14 +479,13 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
       const D2D1_ROUNDED_RECT chipRect{
           D2D1::RectF(panel.x + local.left, panel.y + local.top, panel.x + local.right,
                       panel.y + local.bottom),
-          theme.chipHeight * 0.5f, theme.chipHeight * 0.5f};
+          8.0f, 8.0f};
       if (active) {
         brush_->SetColor(WithAlpha(theme.accent, 0.18f * globalAlpha));
         ctx->FillRoundedRectangle(chipRect, brush_.Get());
-        brush_->SetColor(ScaleAlpha(theme.accent, globalAlpha));
-        ctx->DrawRoundedRectangle(chipRect, brush_.Get(), 1.0f);
+
       } else {
-        brush_->SetColor(ScaleAlpha(hover ? theme.hoverFill : WithAlpha(theme.textPrimary, 0.05f),
+        brush_->SetColor(ScaleAlpha(hover ? theme.hoverFill : WithAlpha(theme.textPrimary, 0.0f),
                                     globalAlpha));
         ctx->FillRoundedRectangle(chipRect, brush_.Get());
       }
@@ -501,21 +518,21 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
   // 选中态（位置可动画）
   const float selectionOffset =
       (state.selectionRow - static_cast<float>(state.scroll)) * (theme.rowHeight + theme.rowGap);
-  const bool selectionVisible = state.selectionRow >= -0.5f &&
+  const bool selectionVisible = state.selectionRow >= state.scroll &&
                                 state.selectionRow <= static_cast<float>(state.scroll + visibleRows) -
                                                            0.5f;
-  if (selectionVisible && !state.rows.empty()) {
+  if (selectionVisible && !state.rows.empty() && state.rows.front().action != RowAction::None) {
     const float y = panel.y + listTop + selectionOffset;
-    brush_->SetColor(ScaleAlpha(theme.selectedFill, globalAlpha));
+    brush_->SetColor(ScaleAlpha(theme.selectedFill, bodyAlpha));
     ctx->FillRoundedRectangle(D2D1::RoundedRect(
                                   D2D1::RectF(panel.x + kRowHitLeft, y,
                                               panel.x + theme.panelWidth - kRowHitLeft,
                                               y + theme.rowHeight),
                                   theme.rowCorner, theme.rowCorner),
                               brush_.Get());
-    brush_->SetColor(ScaleAlpha(theme.accent, globalAlpha));
+    brush_->SetColor(ScaleAlpha(theme.accent, bodyAlpha));
     ctx->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(panel.x + 20.0f, y + 12.0f, panel.x + 23.0f, y + 32.0f),
+        D2D1::RoundedRect(D2D1::RectF(panel.x + 20.0f, y + 15.0f, panel.x + 23.0f, y + 37.0f),
                           1.5f, 1.5f),
         brush_.Get());
   }
@@ -524,37 +541,49 @@ void Scene::Draw(const Theme& theme, const SceneState& state, bool fakeWallpaper
   for (int v = 0; v < visibleRows; ++v) {
     const size_t index = static_cast<size_t>(state.scroll + v);
     if (index >= state.rows.size()) break;
+    const size_t slot = static_cast<size_t>(v);
     const ResultRow& row = state.rows[index];
     const float y = panel.y + listTop +
                     static_cast<float>(v) * (theme.rowHeight + theme.rowGap);
 
+    if (index == static_cast<size_t>(state.selected) && row.action != RowAction::None) {
+      const float x = panel.x + theme.panelWidth - 42;
+      brush_->SetColor(ScaleAlpha(theme.textSecondary, bodyAlpha));
+      auto line = [&](float a, float b, float c, float d) {
+        ctx->DrawLine({x + a, y + b}, {x + c, y + d}, brush_.Get(), 1.6f);
+      };
+      line(5, 20, 5, 28);
+      line(5, 28, -8, 28);
+      line(-8, 28, -4, 24);
+      line(-8, 28, -4, 32);
+    }
     ID2D1Bitmap1* icon = (icons_ && !row.iconKey.empty()) ? icons_->Get(row.iconKey) : nullptr;
     if (icon) {
       ctx->DrawBitmap(icon,
-                      D2D1::RectF(panel.x + 36.0f, y + 8.0f, panel.x + 64.0f, y + 36.0f),
+                      D2D1::RectF(panel.x + 36.0f, y + 12.0f, panel.x + 64.0f, y + 40.0f),
                       contentAlpha * globalAlpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else {
       brush_->SetColor(ScaleAlpha(Rgba(row.color, 0.95f), bodyAlpha));
       ctx->FillRoundedRectangle(
-          D2D1::RoundedRect(D2D1::RectF(panel.x + 36.0f, y + 8.0f, panel.x + 64.0f, y + 36.0f),
+          D2D1::RoundedRect(D2D1::RectF(panel.x + 36.0f, y + 12.0f, panel.x + 64.0f, y + 40.0f),
                             theme.tileCorner, theme.tileCorner),
           brush_.Get());
     }
 
-    if (!icon && index < glyphLayouts_.size() && glyphLayouts_[index]) {
+    if (!icon && slot < glyphLayouts_.size() && glyphLayouts_[slot]) {
       brush_->SetColor(ScaleAlpha(theme.tileText, bodyAlpha));
-      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 36.0f, y + 8.0f), glyphLayouts_[index].Get(),
+      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 36.0f, y + 12.0f), glyphLayouts_[slot].Get(),
                           brush_.Get());
     }
-    if (index < titleLayouts_.size() && titleLayouts_[index]) {
+    if (slot < titleLayouts_.size() && titleLayouts_[slot]) {
       brush_->SetColor(ScaleAlpha(theme.textPrimary, bodyAlpha));
-      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 76.0f, y + 7.0f), titleLayouts_[index].Get(),
-                          brush_.Get());
+      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 76.0f, y + 5.0f), titleLayouts_[slot].Get(),
+                          brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
-    if (index < subtitleLayouts_.size() && subtitleLayouts_[index]) {
+    if (slot < subtitleLayouts_.size() && subtitleLayouts_[slot]) {
       brush_->SetColor(ScaleAlpha(theme.textSecondary, bodyAlpha));
-      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 76.0f, y + 24.0f),
-                          subtitleLayouts_[index].Get(), brush_.Get());
+      ctx->DrawTextLayout(D2D1::Point2F(panel.x + 76.0f, y + 27.0f),
+                          subtitleLayouts_[slot].Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
   }
 

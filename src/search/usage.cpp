@@ -1,4 +1,5 @@
 #include "search/usage.h"
+#include "core/text_store.h"
 
 #include <windows.h>
 
@@ -127,18 +128,12 @@ bool UsageStore::Save() const {
              static_cast<unsigned long long>(pair.second.last));
     text += buffer + Sanitize(pair.first) + L"\n";
   }
-  HANDLE file = CreateFileW(DefaultPath().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                            FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (file == INVALID_HANDLE_VALUE) {
+  if (!ReplaceTextFile(DefaultPath(), WideToUtf8(text))) {
     LogError(L"使用记录写入失败: %lu", GetLastError());
     return false;
   }
-  const std::string utf8 = WideToUtf8(text);
-  DWORD written = 0;
-  const BOOL ok = WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
-  CloseHandle(file);
   dirty_ = false;
-  return ok != 0;
+  return true;
 }
 
 void UsageStore::Record(const std::wstring& target) {
